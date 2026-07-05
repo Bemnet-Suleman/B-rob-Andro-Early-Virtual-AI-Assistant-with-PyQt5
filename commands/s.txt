@@ -1,0 +1,697 @@
+import re
+import os
+import sys
+import random
+import threading
+import wikipedia
+import pyjokes
+import xml.etree.ElementTree as ET
+import base64
+import hashlib
+import socket
+import itertools
+import json
+from datetime import datetime, date, time, timedelta
+
+import requests
+from googletrans import Translator
+import whois
+
+def command(pattern):
+    def decorator(func):
+        func._cmd_pattern = re.compile(pattern, re.IGNORECASE)
+        return func
+    return decorator
+class CommandProcessor:
+    """
+    Manages mapping from text commands to handler methods.
+    Plugins may register new commands via `@processor.command()`.
+    """
+    def __init__(self, ui, audio_manager):
+        self.ui = ui
+        self.audio = audio_manager
+        self.commands = {}
+        self.reminders = {}
+        self.translator = Translator()
+        for name in dir(self):
+            method = getattr(self, name)
+            pat = getattr(method, "_cmd_pattern", None)
+            if pat:
+                self.commands[pat] = method
+    # def command(self, pattern):
+    #     """
+    #     Decorator to register a handler for a regex pattern.
+    #     """
+    #     def inner(func):
+    #         self.commands[re.compile(pattern, re.IGNORECASE)] = func
+    #         return func
+    #     return inner
+    
+    def handle(self, text: str):
+        """
+        Matches text against registered commands and executes handler.
+        Returns True if handled, False otherwise.
+        """
+        for pat, handler in self.commands.items():
+            m = pat.match(text)
+            if m:
+                print(*m.groups())
+                handler(*m.groups())
+                return True
+        # fallback…
+        self.ui.display_text("Sorry, …")
+        self.audio.speak("Sorry, I didn't understand that.")
+        return False
+    
+    # Built-in commands
+
+    @command(r"^(hi|hey|hello|yo)\b")
+    def greet(self, greeting):
+        self.ui.display_text(f"{greeting.title()} Bemnet! 👋")
+        self.audio.speak(f"{greeting.title()} Bemnet! How can I help?")
+
+    @command(r"how are you(?: doing)?")
+    def how_are_you(self):
+        resp = random.choice([
+            "I am doing great, thank you!",
+            "All systems operational 😊",
+            "Feeling ready to assist you!"
+        ])
+        self.ui.display_text(resp)
+        self.audio.speak(resp)
+
+    @command(r"^what(?:'s| is) your name")
+    def tell_name(self):
+        reply = "My name is Andro, your B-rob assistant."
+        self.ui.display_text(reply)
+        self.audio.speak(reply)
+
+    @command(r"\btime\b")
+    def tell_time(self):
+        now = datetime.now().strftime("%I:%M %p")
+        self.ui.display_text(f"Current time: {now}")
+        self.audio.speak(f"The time now is {now}")
+
+    @command(r"\bdate\b")
+    def tell_date(self):
+        today = datetime.now().strftime("%A, %B %d, %Y")
+        self.ui.display_text(f"Today's date: {today}")
+        self.audio.speak(f"Today is {today}")
+
+    @command(r"(exit|quit|shutdown|bye)\b")
+    def exit_app(self, _=None):
+        self.ui.display_text("Shutting down—goodbye!")
+        self.audio.speak("Bye Bemnet! See you later.")
+        sys.exit(0)
+
+    @command(r"thanks?|thank you")
+    def say_you_are_welcome(self):
+        self.ui.display_text("You're welcome!")
+        self.audio.speak("You're welcome!")
+
+
+    #
+    # ─── NOTE TAKING & FILE I/O ────────────────────────────────────────────────────
+    #
+
+    @command(r"^save note$")
+    def save_note(self):
+        # Opens “Save Note” dialog in the UI
+        self.ui.save_note()
+
+    @command(r"^open note$")
+    def open_note(self):
+        # Opens “Open Note” dialog in the UI
+        self.ui.open_note()
+
+    @command(r"^(clear|clear notes)$")
+    def clear_notes(self, _=None):
+        self.ui.text_area.clear()
+        self.audio.speak("Cleared your notes.")
+
+    @command(r"^read notes$")
+    def read_notes(self):
+        content = self.ui.text_area.toPlainText()
+        if not content.strip():
+            msg = "There's nothing to read."
+            self.ui.display_text(msg)
+            self.audio.speak(msg)
+        else:
+            self.ui.display_text(content)
+            self.audio.speak(content)
+
+
+    #
+    # ─── WIKIPEDIA & Q&A ──────────────────────────────────────────────────────────
+    #
+
+    @command(r"^search wikipedia for (.+)")
+    def wiki_search(self, query):
+        try:
+            summary = wikipedia.summary(query, sentences=2)
+            self.ui.display_text(summary)
+            self.audio.speak(summary)
+        except Exception:
+            err = f"Sorry, I couldn't find info on '{query}'."
+            self.ui.display_text(err)
+            self.audio.speak(err)
+
+    @command(r"^question (.+)")
+    def question_wiki(self, topic):
+        # alias for wiki_search
+        return self.wiki_search(topic)
+
+
+    #
+    # ─── MUSIC CONTROL ────────────────────────────────────────────────────────────
+    #
+
+    @command(r"play(?: song)? (\d+)")
+    def play_song(self, index):
+        idx = int(index)
+        self.audio.play_music(idx)
+        msg = f"Playing track #{idx}"
+        self.ui.display_text(msg)
+        self.audio.speak(msg)
+
+    @command(r"^pause$")
+    def pause_music(self):
+        self.audio.player.pause()
+        self.ui.display_text("Music paused.")
+        self.audio.speak("Paused.")
+
+    @command(r"^(stop music|stop)$")
+    def stop_music(self, _=None):
+        self.audio.stop_music()
+        self.ui.display_text("Music stopped.")
+        self.audio.speak("Stopped playback.")
+
+    @command(r"list songs")
+    def list_songs(self):
+        count = self.audio.playlist.mediaCount()
+        titles = [
+            self.audio.playlist.media(i).canonicalUrl().fileName()
+            for i in range(count)
+        ]
+        body = "\n".join(f"{i}: {t}" for i, t in enumerate(titles))
+        self.ui.display_text("Playlist:\n" + body)
+        self.audio.speak("Here are your songs.")
+
+
+    #
+    # ─── JOKES, RANDOM & FUN ──────────────────────────────────────────────────────
+    #
+
+    @command(r"\btell me a joke\b")
+    def tell_joke(self):
+        joke = pyjokes.get_joke()
+        self.ui.display_text(joke)
+        self.audio.speak(joke)
+
+    @command(r"\bflip a coin\b|\bcoin flip\b")
+    def flip_coin(self):
+        result = random.choice(["Heads", "Tails"])
+        self.ui.display_text(f"Coin shows: {result}")
+        self.audio.speak(result)
+
+    @command(r"\broll dice\b|\broll a dice\b")
+    def roll_dice(self):
+        d = random.randint(1, 6)
+        self.ui.display_text(f"You rolled a {d}.")
+        self.audio.speak(f"You rolled a {d}.")
+
+
+    #
+    # ─── MATH & CONVERSIONS ────────────────────────────────────────────────────────
+    #
+
+    @command(r"calculate (.+)")
+    def calculate(self, expr):
+        try:
+            # WARNING: only safe if UI/user input is trusted!
+            result = eval(expr, {"__builtins__": {}})
+            self.ui.display_text(f"{expr} = {result}")
+            self.audio.speak(f"The result is {result}")
+        except Exception:
+            self.ui.display_text("Invalid expression.")
+            self.audio.speak("Cannot calculate that.")
+
+    @command(r"define word (.+)")
+    def define_word(self, word):
+        # Placeholder for dictionary API
+        msg = f"Definition feature for '{word}' coming soon."
+        self.ui.display_text(msg)
+        self.audio.speak(msg)
+
+
+    #
+    # ─── TIMERS & STOPWATCH ────────────────────────────────────────────────────────
+    #
+
+    @command(r"set timer (\d+)\s*(seconds|second|minutes|minute|hours|hour)")
+    def set_timer(self, amount, unit):
+        secs = int(amount) * {"second":1, "seconds":1,
+                              "minute":60, "minutes":60,
+                              "hour":3600, "hours":3600}[unit.lower()]
+        name = f"timer_{len(self.timers)+1}"
+        timer = threading.Timer(secs, self._timer_finished, args=(name,))
+        timer.start()
+        self.timers[name] = timer
+        msg = f"Timer set for {amount} {unit}."
+        self.ui.display_text(msg)
+        self.audio.speak(msg)
+
+    def _timer_finished(self, name):
+        self.ui.display_text("⏰ Timer finished!")
+        self.audio.speak("Your timer is up!")
+        del self.timers[name]
+
+    @command(r"cancel timer")
+    def cancel_timer(self):
+        if not self.timers:
+            msg = "No active timers to cancel."
+        else:
+            for t in list(self.timers.values()):
+                t.cancel()
+            self.timers.clear()
+            msg = "All timers cancelled."
+        self.ui.display_text(msg)
+        self.audio.speak(msg)
+
+    @command(r"start stopwatch")
+    def start_stopwatch(self):
+        self.stopwatch_start = datetime.now()
+        msg = "Stopwatch started."
+        self.ui.display_text(msg)
+        self.audio.speak(msg)
+
+    @command(r"stop stopwatch")
+    def stop_stopwatch(self):
+        if not self.stopwatch_start:
+            msg = "Stopwatch was not running."
+        else:
+            elapsed = datetime.now() - self.stopwatch_start
+            msg = f"Stopwatch: {elapsed}"
+            self.stopwatch_start = None
+        self.ui.display_text(msg)
+        self.audio.speak(msg)
+
+
+    #
+    # ─── LOCATION & WEB ───────────────────────────────────────────────────────────
+    #
+
+    @command(r"\b(location|my location|where am i)\b")
+    def get_location(self, _=None):
+        try:
+            r = requests.get("https://ipinfo.io/json", timeout=3).json()
+            city = r.get("city", "")
+            region = r.get("region", "")
+            loc = f"{city}, {region}"
+        except Exception:
+            loc = "Unknown location"
+        self.ui.display_text(f"Your location: {loc}")
+        self.audio.speak(f"I think you're in {loc}.")
+
+    @command(r"search web for (.+)")
+    def search_web(self, query):
+        url = f"https://www.google.com/search?q={query.replace(' ', '+')}"
+        self.ui.display_text(f"Opening browser for: {query}")
+        self.audio.speak(f"Searching the web for {query}")
+        import webbrowser
+        webbrowser.open(url)
+
+
+    #
+    # ─── MISCELLANEOUS ────────────────────────────────────────────────────────────
+    #
+
+    @command(r"who made you")
+    def who_made_you(self):
+        msg = "I was created by the Great Bemnet Suleman."
+        self.ui.display_text(msg)
+        self.audio.speak(msg)
+
+    @command(r"(commands|help)")
+    def list_commands(self, _=None):
+        patterns = [p.pattern for p in self.commands]
+        body = "\n".join(sorted(patterns))
+        self.ui.display_text("Available commands:\n" + body)
+        self.audio.speak("I have listed all commands in the text area.")
+
+    @command(r"set theme (\w+)")
+    def set_theme(self, theme):
+        self.ui.apply_theme(theme)
+        self.ui.display_text(f"Theme set to {theme}")
+        self.audio.speak(f"Theme changed to {theme}")
+
+    @command(r"set volume (\d+)")
+    def set_volume(self, level):
+        vol = max(0, min(100, int(level)))
+        self.audio.set_volume(vol)
+        self.ui.display_text(f"Volume set to {vol}")
+        self.audio.speak(f"Volume at {vol} percent")
+
+    @command(r"set voice (male|female)")
+    def set_voice(self, gender):
+        voice_id = {"male": 0, "female": 1}[gender.lower()]
+        voices = self.audio.engine.getProperty("voices")
+        chosen = voices[voice_id].id
+        self.audio.set_voice(chosen)
+        self.ui.display_text(f"Voice set to {gender}")
+        self.audio.speak(f"{gender} voice selected")
+    @command(r"stock price of (\w+)")
+    def stock_price(self, symbol):
+        """Get latest stock price via FinancialModelingPrep demo API."""
+        url = f"https://financialmodelingprep.com/api/v3/quote/{symbol.upper()}?apikey=demo"
+        try:
+            data = requests.get(url, timeout=5).json()
+            price = data[0]["price"]
+            msg = f"{symbol.upper()} is trading at ${price:.2f}"
+        except Exception:
+            msg = f"Could not fetch price for {symbol.upper()}."
+        self.ui.display_text(msg)
+        self.audio.speak(msg)
+
+    @command(r"crypto price of (\w+)")
+    def crypto_price(self, coin):
+        """Get crypto price in USD from CoinGecko."""
+        url = f"https://api.coingecko.com/api/v3/simple/price?ids={coin.lower()}&vs_currencies=usd"
+        try:
+            price = requests.get(url, timeout=5).json()[coin.lower()]["usd"]
+            msg = f"1 {coin.capitalize()} = ${price:.2f}"
+        except Exception:
+            msg = f"Could not fetch price for {coin}."
+        self.ui.display_text(msg)
+        self.audio.speak(msg)
+
+    @command(r"news headlines")
+    def news_headlines(self):
+        """Show top 3 BBC News headlines from RSS."""
+        url = "http://feeds.bbci.co.uk/news/rss.xml"
+        try:
+            root = ET.fromstring(requests.get(url, timeout=5).content)
+            items = root.findall(".//item")[:3]
+            headlines = [i.find("title").text for i in items]
+            body = "\n".join(f"{n+1}. {h}" for n, h in enumerate(headlines))
+        except Exception:
+            body = "Could not fetch news."
+        self.ui.display_text(body)
+        self.audio.speak("Here are the top news headlines.")
+
+    @command(r"weather in (\w+)")
+    def weather_in(self, city):
+        """Use wttr.in for quick weather."""
+        try:
+            resp = requests.get(f"http://wttr.in/{city}?format=3", timeout=5).text
+            msg = resp.strip()
+        except Exception:
+            msg = f"Could not fetch weather for {city}."
+        self.ui.display_text(msg)
+        self.audio.speak(msg)
+
+    @command(r"convert ([\d\.]+) (\w+) to (\w+)")
+    def unit_convert(self, value, frm, to):
+        """Basic length conversions."""
+        fm = float(value)
+        table = {
+            "km":1000, "m":1, "cm":0.01,
+            "mm":0.001, "inch":0.0254,
+            "ft":0.3048, "yard":0.9144,
+            "mile":1609.34
+        }
+        if frm in table and to in table:
+            meters = fm * table[frm]
+            result = meters / table[to]
+            msg = f"{fm} {frm} = {result:.3f} {to}"
+        else:
+            msg = "Unsupported unit conversion."
+        self.ui.display_text(msg)
+        self.audio.speak(msg)
+
+    @command(r"translate (.+) to (\w+)")
+    def translate_text(self, text, lang):
+        """Translate text via googletrans."""
+        try:
+            out = self.translator.translate(text, dest=lang).text
+            msg = f"Translated: {out}"
+        except Exception:
+            msg = "Translation failed."
+        self.ui.display_text(msg)
+        self.audio.speak(msg)
+
+    @command(r"encode base64 (.+)")
+    def encode_b64(self, text):
+        enc = base64.b64encode(text.encode()).decode()
+        self.ui.display_text(enc)
+        self.audio.speak("Here is your Base64 encoded text.")
+
+    @command(r"decode base64 (.+)")
+    def decode_b64(self, data):
+        try:
+            dec = base64.b64decode(data.encode()).decode()
+        except Exception:
+            dec = "Invalid Base64 string."
+        self.ui.display_text(dec)
+        self.audio.speak("Decoded Base64.")
+
+    @command(r"hash sha256 (.+)")
+    def hash_sha256(self, text):
+        h = hashlib.sha256(text.encode()).hexdigest()
+        self.ui.display_text(h)
+        self.audio.speak("SHA-256 hash generated.")
+
+    @command(r"hash md5 (.+)")
+    def hash_md5(self, text):
+        h = hashlib.md5(text.encode()).hexdigest()
+        self.ui.display_text(h)
+        self.audio.speak("MD5 hash generated.")
+
+    @command(r"password gen (\d+)")
+    def password_gen(self, length):
+        """Generate a random password."""
+        import string
+        n = int(length)
+        pool = string.ascii_letters + string.digits + string.punctuation
+        pw = "".join(random.choice(pool) for _ in range(n))
+        self.ui.display_text(pw)
+        self.audio.speak("Password generated.")
+
+    @command(r"scan ports on ([\w\.\-]+)")
+    def scan_ports(self, host):
+        """Scan common ports (1–1024)."""
+        open_ports = []
+        for port in range(1, 1025):
+            s = socket.socket()
+            s.settimeout(0.2)
+            if s.connect_ex((host, port)) == 0:
+                open_ports.append(str(port))
+            s.close()
+        msg = "Open ports: " + (", ".join(open_ports) if open_ports else "None found")
+        self.ui.display_text(msg)
+        self.audio.speak("Port scan complete.")
+
+    @command(r"whois (.+)")
+    def whois_lookup(self, domain):
+        """Perform a WHOIS lookup (requires python-whois)."""
+        try:
+            info = whois.whois(domain)
+            txt = str(info)[:500] + "..."
+        except Exception:
+            txt = "WHOIS lookup failed."
+        self.ui.display_text(txt)
+        self.audio.speak("WHOIS lookup complete.")
+
+    @command(r"encrypt caesar \"(.+)\" with (\d+)")
+    def encrypt_caesar(self, text, shift):
+        """Simple Caesar cipher."""
+        k = int(shift)
+        def shift_chr(c):
+            if c.isalpha():
+                base = 'A' if c.isupper() else 'a'
+                return chr((ord(c)-ord(base)+k)%26 + ord(base))
+            return c
+        res = "".join(shift_chr(c) for c in text)
+        self.ui.display_text(res)
+        self.audio.speak("Text encrypted.")
+
+    @command(r"decrypt caesar \"(.+)\" with (\d+)")
+    def decrypt_caesar(self, text, shift):
+        k = int(shift)
+        def shift_chr(c):
+            if c.isalpha():
+                base = 'A' if c.isupper() else 'a'
+                return chr((ord(c)-ord(base)-k)%26 + ord(base))
+            return c
+        res = "".join(shift_chr(c) for c in text)
+        self.ui.display_text(res)
+        self.audio.speak("Text decrypted.")
+
+    @command(r"remind me to (.+) at (\d{1,2}:\d{2})")
+    def set_reminder(self, task, tstr):
+        """Schedule a one-time reminder."""
+        hh, mm = map(int, tstr.split(":"))
+        now = datetime.now()
+        target = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        if target <= now:
+            target += timedelta(days=1)
+        delay = (target - now).total_seconds()
+        tid = len(self.reminders) + 1
+        t = threading.Timer(delay,
+                            lambda: (self.ui.display_text(f"🔔 Reminder: {task}"),
+                                    self.audio.speak(f"Reminder: {task}")))
+        t.start()
+        self.reminders[tid] = t
+        msg = f"Reminder set for {tstr}: {task}"
+        self.ui.display_text(msg)
+        self.audio.speak("Reminder scheduled.")
+
+    @command(r"play rock paper scissors (rock|paper|scissors)")
+    def rps(self, choice):
+        comp = random.choice(["rock", "paper", "scissors"])
+        win = {"rock":"scissors", "paper":"rock", "scissors":"paper"}
+        if choice == comp:
+            res = "Tie!"
+        elif win[choice] == comp:
+            res = "You win!"
+        else:
+            res = "You lose!"
+        msg = f"You: {choice} • CPU: {comp} → {res}"
+        self.ui.display_text(msg)
+        self.audio.speak(res)
+
+    @command(r"days until (\d{4}-\d{2}-\d{2})")
+    def days_until(self, datestr):
+        """Compute days until a given YYYY-MM-DD date."""
+        try:
+            target = datetime.strptime(datestr, "%Y-%m-%d").date()
+            today = date.today()
+            delta = (target - today).days
+            msg = f"{delta} days until {datestr}"
+        except Exception:
+            msg = "Invalid date format; use YYYY-MM-DD."
+        self.ui.display_text(msg)
+        self.audio.speak(msg)
+
+    @command(r"synonyms for (\w+)")
+    def synonyms(self, word):
+        """Fetch synonyms from Datamuse."""
+        url = f"https://api.datamuse.com/words?rel_syn={word}"
+        try:
+            data = requests.get(url, timeout=5).json()[:5]
+            words = [d["word"] for d in data]
+            msg = "Synonyms: " + ", ".join(words)
+        except Exception:
+            msg = "Could not fetch synonyms."
+        self.ui.display_text(msg)
+        self.audio.speak(msg)
+
+    @command(r"rhymes with (\w+)")
+    def rhymes(self, word):
+        url = f"https://api.datamuse.com/words?rel_rhy={word}"
+        try:
+            data = requests.get(url, timeout=5).json()[:5]
+            words = [d["word"] for d in data]
+            msg = "Rhymes: " + ", ".join(words)
+        except Exception:
+            msg = "Could not fetch rhymes."
+        self.ui.display_text(msg)
+        self.audio.speak(msg)
+
+    @command(r"spell word (\w+)")
+    def spell_word(self, w):
+        letters = " ".join(list(w.upper()))
+        self.ui.display_text(letters)
+        self.audio.speak(letters)
+
+    @command(r"pig latin (.+)")
+    def pig_latin(self, phrase):
+        def convert(word):
+            vowels = "aeiou"
+            w = word.lower()
+            if w[0] in vowels:
+                return w + "way"
+            for i, c in enumerate(w):
+                if c in vowels:
+                    return w[i:] + w[:i] + "ay"
+            return w + "ay"
+        out = " ".join(convert(w) for w in phrase.split())
+        self.ui.display_text(out)
+        self.audio.speak("Converted to Pig Latin.")
+
+    @command(r"quote")
+    def random_quote(self):
+        """Fetch a random quote from ZenQuotes."""
+        try:
+            q = requests.get("https://zenquotes.io/api/random").json()[0]
+            msg = f"“{q['q']}” —{q['a']}"
+        except Exception:
+            msg = "Could not fetch a quote."
+        self.ui.display_text(msg)
+        self.audio.speak("Here is a quote for you.")
+
+    @command(r"cat fact")
+    def cat_fact(self):
+        try:
+            f = requests.get("https://catfact.ninja/fact", timeout=5).json()["fact"]
+        except Exception:
+            f = "Could not fetch a cat fact."
+        self.ui.display_text(f)
+        self.audio.speak("Cat fact incoming.")
+
+    @command(r"dog fact")
+    def dog_fact(self):
+        try:
+            f = requests.get("https://dog-api.kinduff.com/api/facts?number=1", timeout=5).json()["facts"][0]
+        except Exception:
+            f = "Could not fetch a dog fact."
+        self.ui.display_text(f)
+        self.audio.speak("Dog fact incoming.")
+
+    @command(r"random trivia")
+    def random_trivia(self):
+        try:
+            r = requests.get("https://opentdb.com/api.php?amount=1&type=multiple", timeout=5).json()["results"][0]
+            q, c = r["question"], r["correct_answer"]
+            msg = f"Trivia: {q}\nAnswer: {c}"
+        except Exception:
+            msg = "Could not fetch trivia."
+        self.ui.display_text(msg)
+        self.audio.speak("Here is some trivia.")
+
+    @command(r"random poem")
+    def random_poem(self):
+        try:
+            p = requests.get("https://poetrydb.org/random/1", timeout=5).json()[0]
+            lines = "\n".join(p["lines"])
+        except Exception:
+            lines = "Could not fetch a poem."
+        self.ui.display_text(lines)
+        self.audio.speak("Enjoy this poem.")
+
+    @command(r"choose between (.+) or (.+)")
+    def choose_between(self, a, b):
+        pick = random.choice([a, b])
+        msg = f"I choose: {pick}"
+        self.ui.display_text(msg)
+        self.audio.speak(pick)
+
+    @command(r"mortgage calculator (\d+(?:\.\d+)?) at (\d+(?:\.\d+)?)% for (\d+) years")
+    def mortgage_calc(self, principal, yearly_rate, years):
+        P = float(principal)
+        r = float(yearly_rate) / 100 / 12
+        n = int(years) * 12
+        M = P * r * (1 + r) ** n / ((1 + r) ** n - 1)
+        msg = f"Monthly payment: ${M:.2f}"
+        self.ui.display_text(msg)
+        self.audio.speak(msg)
+
+    @command(r"what is my ip")
+    def public_ip(self):
+        try:
+            ip = requests.get("https://api.ipify.org", timeout=5).text
+        except Exception:
+            ip = "Unknown"
+        msg = f"Your public IP: {ip}"
+        self.ui.display_text(msg)
+        self.audio.speak(f"Your IP is {ip}.")

@@ -1,0 +1,137 @@
+# File: audio/manager.py
+
+import threading
+import logging
+import os
+import json
+from queue import Queue
+
+import pyttsx3
+import speech_recognition as sr
+from vosk import Model, KaldiRecognizer
+from PyQt5.QtMultimedia import QMediaPlayer, QMediaPlaylist, QMediaContent
+from PyQt5.QtCore import QUrl
+
+logger = logging.getLogger(__name__)
+
+
+class AudioManager:
+    """
+    Handles:
+      - Text-to-speech (pyttsx3)
+      - Background speech recognition (Google+Vosk fallback)
+      - Music playback (QMediaPlayer + QMediaPlaylist)
+    """
+
+    def __init__(self, settings):
+        self.settings = settings
+
+        # 1) TTS engine
+        self.engine = pyttsx3.init("sapi5")
+        saved_voice = settings.get_voice()
+        if saved_voice:
+            self.engine.setProperty("voice", saved_voice)
+
+        # 2) Music player + playlist
+        self.player = QMediaPlayer()
+        self.playlist = QMediaPlaylist()
+        self.player.setPlaylist(self.playlist)
+        self.player.setVolume(settings.get_volume())
+
+        # 3) Speech recognizer + microphone
+        self.recognizer = sr.Recognizer()
+        self.mic = sr.Microphone()
+
+        # 4) Vosk offline fallback
+        model_dir = os.path.join(os.path.dirname(__file__), "model")
+        if not os.path.isdir(model_dir):
+            raise FileNotFoundError(f"Vosk model not found in {model_dir}")
+        self.vosk_model = Model(model_dir)
+        self.vosk_recognizer = KaldiRecognizer(self.vosk_model, 16000)
+
+        # Callback that MainWindow will register
+        self._callback = None
+        self._bg_listener = None
+
+    # ─── PUBLIC API ───────────────────────────────────────────────────────────────
+    def speak(self, text: str):
+        """
+        Non-blocking TTS. Stops listening while speaking, then restarts.
+        """
+        def _worker():
+            logger.debug(f"TTS → {text}")
+            self.stop_listening()
+            self.engine.say(text)
+            self.engine.runAndWait()
+            self.start_listening(self._callback)
+
+        try:
+            bg_speak=threading.Thread(target=_worker, daemon=True)
+            bg_speak.start()
+        except:
+            pass
+    def add_music_folder(self, folder: str):
+        self.playlist.clear()
+        for fn in os.listdir(folder):
+            if fn.lower().endswith((".mp3", ".wav", ".m4a")):
+                url = QUrl.fromLocalFile(os.path.join(folder, fn))
+                self.playlist.addMedia(QMediaContent(url))
+        self.playlist.setCurrentIndex(0)
+        logger.info(f"Loaded {self.playlist.mediaCount()} tracks from {folder}")
+
+    def play_music(self, index: int = None):
+        if index is not None:
+            self.playlist.setCurrentIndex(index)
+        self.player.play()
+
+    def stop_music(self):
+        self.player.stop()
+
+    def set_volume(self, vol: int):
+        self.player.setVolume(vol)
+        self.settings.set_volume(vol)
+
+    def set_voice(self, voice_id: str):
+        self.engine.setProperty("voice", voice_id)
+        self.settings.set_voice(voice_id)
+
+    def start_listening(self, callback):
+        """
+        Begin background listening.  Whenever speech is recognized
+        (Google first, then Vosk), your `callback(text)` is invoked.
+        """
+        self._callback = callback
+        # Stop any existing listener
+        if self._bg_listener:
+            self._bg_listener(wait_for_stop=False)
+
+        def _audio_cb(recognizer, audio):
+            # 1) Try Google Web-API
+            try:
+                txt = recognizer.recognize_google(audio)
+                # logger.debug(f"Google SR → {txt}")
+            except:
+                txt = ""
+                # logger.exception("Google SR API error")
+
+            # 2) Fallback Vosk if empty
+            if not txt:
+                raw = audio.get_raw_data()
+                if self.vosk_recognizer.AcceptWaveform(raw):
+                    res = json.loads(self.vosk_recognizer.Result())
+                    txt = res.get("text", "")
+                    logger.debug(f"Vosk SR → {txt}")
+
+            # 3) If we got any text, send to callback
+            if txt and self._callback:
+                self._callback(txt)
+
+        # Launch non-blocking listen
+        self._bg_listener = self.recognizer.listen_in_background(self.mic, _audio_cb)
+        logger.info("AudioManager: started background listening")
+
+    def stop_listening(self):
+        if self._bg_listener:
+            self._bg_listener(wait_for_stop=False)
+            self._bg_listener = None
+            logger.info("AudioManager: stopped listening")
