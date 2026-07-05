@@ -1,6 +1,8 @@
 PyQt5
 pyttsx3
 SpeechRecognition
+# Vosk package is required, but the offline model files are not included in this repo.
+# Download a compatible Vosk model and extract it into audio/model/.
 vosk
 paho-mqtt
 pyautogui

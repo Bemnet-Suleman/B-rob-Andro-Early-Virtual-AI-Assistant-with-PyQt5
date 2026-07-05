@@ -57,8 +57,10 @@ The repository is organized into a more modular structure:
 - [commands/processor.py](commands/processor.py) — command handling and assistant logic
 - [audio/manager.py](audio/manager.py) — speech recognition, speech synthesis, and music playback
 - [sideapp.py](sideapp.py) — additional UI/demo functionality
-- [audio/model](audio/model) — speech recognition model files
+- [audio/model](audio/model) — speech recognition model files (not included in version control)
 - [audio/musics](audio/musics) — sample music folder used by the assistant
+
+> The `audio/model` folder is ignored in Git because Vosk speech models are very large. Download a compatible model and extract it into `audio/model/` before running the app.
 
 The original monolithic version remains available in [B-rob.ai.py](B-rob.ai.py) as a historical reference.
 
@@ -93,6 +95,8 @@ Install the required packages:
 ```bash
 pip install PyQt5 pyttsx3 SpeechRecognition vosk paho-mqtt pyautogui wikipedia pyjokes googletrans beautifulsoup4 yfinance requests python-whois pywifi bleak scapy
 ```
+
+> Note: The Vosk Python package is required, but the offline Vosk speech model files are not included in this repository. Download any compatible model from https://alphacephei.com/vosk/models and extract it into `audio/model/`. A lightweight model such as `vosk-model-small-en-us-0.15` is recommended for testing.
 
 ### Run the app
 
