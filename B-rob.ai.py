@@ -19,7 +19,8 @@ from signal import *
 from re import *
 import socket
 # import openai
-# openai.api_key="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"
+# Do NOT store API keys in source. Set `OPENAI_API_KEY` in environment instead.
+# Example: export OPENAI_API_KEY="your_api_key_here"
 app=QApplication (sys.argv)
 app.setApplicationName("B-rob")
 app.setApplicationDisplayName("B-rob")
