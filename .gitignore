@@ -1,6 +1,9 @@
 # Ignore Vosk model files, which are too large for Git
 audio/model/
 
-# Ignore Python cache files
-__pycache__/
+# Ignore Python cache
+__pycache__
+
+# Ignore python cache files
 *.pyc
+*.pyd
