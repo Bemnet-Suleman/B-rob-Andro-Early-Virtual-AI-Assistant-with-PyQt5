@@ -1,0 +1,16 @@
+PyQt5
+pyttsx3
+SpeechRecognition
+vosk
+paho-mqtt
+pyautogui
+wikipedia
+pyjokes
+googletrans
+beautifulsoup4
+yfinance
+requests
+python-whois
+pywifi
+bleak
+scapy
