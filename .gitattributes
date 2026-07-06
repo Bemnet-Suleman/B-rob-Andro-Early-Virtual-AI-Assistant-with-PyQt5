@@ -1,0 +1,2 @@
+audio/model/am/final.mdl filter=lfs diff=lfs merge=lfs -text
+audio/model/graph/HCLr.fst filter=lfs diff=lfs merge=lfs -text
